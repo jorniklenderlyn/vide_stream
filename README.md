@@ -69,6 +69,36 @@ Admins are configured by the `ADMIN_USERS` env var (comma-separated usernames/em
 4. **Purchase** (`POST /api/videos/{id}/purchase`): a **mock** payment (no real
    card is processed) records a `Payment` row and grants the Casbin `watch` policy.
 
+## Deploy with prebuilt images (no build on the server)
+
+A GitHub Actions pipeline (`.github/workflows/docker-publish.yml`) builds the
+**app** and **nginx (frontend)** images and pushes them to GHCR on every push to
+`main` (and on `v*` tags). The production server then only *pulls* them —
+it never builds the frontend.
+
+Published images (lowercase owner/repo):
+
+```
+ghcr.io/<owner>/<repo>/app:latest
+ghcr.io/<owner>/<repo>/nginx:latest
+```
+
+On the server (the repo still needs to be checked out for the mounted config —
+`casdoor/`, `certs/`, `postgres/` — but nothing is built):
+
+```bash
+cp .env.prod.example .env         # set IMAGE_APP / IMAGE_NGINX + secrets
+docker login ghcr.io              # only if the packages are private
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d
+```
+
+To update after a new CI build: `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d`.
+
+> GHCR packages are **private** by default. Either make the `app`/`nginx`
+> packages public in your GitHub package settings, or `docker login ghcr.io` on
+> the server with a Personal Access Token that has `read:packages`.
+
 ## Point it at real AWS S3
 
 Change the `app` env in `docker-compose.yml` (or a `.env`): set
