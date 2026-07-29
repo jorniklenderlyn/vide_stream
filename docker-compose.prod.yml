@@ -33,7 +33,7 @@ services:
     volumes:
       - ./casdoor/app.conf:/conf/app.conf:ro
     ports:
-      - "8000:8000"
+      - "${CASDOOR_PUBLIC_PORT}:8000"
 
   casdoor-init:
     image: python:3.12-slim
