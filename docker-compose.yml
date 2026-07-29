@@ -1,0 +1,115 @@
+services:
+  # ---- PostgreSQL: app metadata + Casbin policies + Casdoor's own DB -------
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: videoapp
+      POSTGRES_PASSWORD: videoapp
+      POSTGRES_DB: videoapp
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U videoapp"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- Casdoor: authentication / identity provider ------------------------
+  casdoor:
+    image: casbin/casdoor:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./casdoor/app.conf:/conf/app.conf:ro
+    ports:
+      - "8000:8000"   # browser is redirected here for the login page
+
+  # ---- One-shot: provision our org / cert / app / users in Casdoor --------
+  casdoor-init:
+    image: python:3.12-slim
+    depends_on:
+      casdoor:
+        condition: service_started
+    environment:
+      CASDOOR_URL: http://casdoor:8000
+      CERT_PATH: /certs/cert.pem
+      KEY_PATH: /certs/key.pem
+      CLIENT_ID: video-app-client
+      CLIENT_SECRET: video-app-secret
+      REDIRECT_URI: http://localhost:8080/api/auth/callback
+    volumes:
+      - ./casdoor/provision.py:/provision.py:ro
+      - ./certs:/certs:ro
+    command: ["python", "/provision.py"]
+    restart: "no"
+
+  # ---- MinIO: S3-compatible object storage --------------------------------
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # S3 API (browser presigned URLs hit this directly)
+      - "9001:9001"   # MinIO console
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- FastAPI application -------------------------------------------------
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      casdoor:
+        condition: service_started
+      casdoor-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql+psycopg://videoapp:videoapp@postgres:5432/videoapp
+      # Casdoor
+      CASDOOR_ENDPOINT: http://casdoor:8000
+      CASDOOR_PUBLIC_ENDPOINT: http://localhost:8000
+      CASDOOR_CLIENT_ID: video-app-client
+      CASDOOR_CLIENT_SECRET: video-app-secret
+      CASDOOR_ORG_NAME: video-org
+      CASDOOR_APP_NAME: video-app
+      CASDOOR_CERT_PATH: /certs/cert.pem
+      OIDC_REDIRECT_URI: http://localhost:8080/api/auth/callback
+      FRONTEND_URL: http://localhost:8080/
+      ADMIN_USERS: admin
+      SESSION_SECRET: dev-session-secret-change-me
+      # S3 / MinIO
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_PUBLIC_ENDPOINT_URL: http://localhost:9000
+      S3_BUCKET: videos
+      S3_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      S3_FORCE_PATH_STYLE: "true"
+    volumes:
+      - ./certs:/certs:ro
+    ports:
+      - "8001:8000"   # exposed for debugging; the SPA talks via nginx :8080
+
+  # ---- nginx: edge that serves the Vue SPA and proxies /api, /admin -------
+  nginx:
+    build: ./frontend
+    depends_on:
+      - app
+    ports:
+      - "8080:80"
+
+volumes:
+  pg-data:
+  minio-data:
